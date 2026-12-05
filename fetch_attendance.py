@@ -1,185 +1,287 @@
-import os
 import json
-import re
 import math
-import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
-from bs4 import BeautifulSoup
-from curl_cffi import requests as cf_requests
+import os
+import re
+from typing import Any, Dict, List, Optional
+from urllib.parse import urljoin
 
+from bs4 import BeautifulSoup
+from curl_cffi import requests as cffi_requests
+
+BASE_URL = "https://s.amizone.net"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "user_data")
-os.makedirs(DATA_DIR, exist_ok=True)
-
 DEFAULT_UA = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-
-def get_cookies_path(username: str) -> str:
-    safe_user = "".join(c for c in username if c.isalnum() or c in ("-", "_")) or "default"
-    user_dir = os.path.join(DATA_DIR, safe_user)
-    os.makedirs(user_dir, exist_ok=True)
-    return os.path.join(user_dir, "session_cookies.json")
+# In-memory mirror so sessions survive rapid requests on Render
+_MEMORY_SESSIONS: Dict[str, Dict[str, Any]] = {}
 
 
-def save_user_cookies(username: str, cookies: list, user_agent: str = None):
-    path = get_cookies_path(username)
-    with open(path, "w") as f:
-        json.dump(
-            {
-                "user_id": username,
-                "user_agent": user_agent or DEFAULT_UA,
-                "cookies": cookies,
-                "saved_at": time.time(),
-            },
-            f,
-            indent=2,
-        )
+def _user_dir(username: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", username.strip())
+    path = os.path.join(DATA_DIR, safe)
+    os.makedirs(path, exist_ok=True)
+    return path
 
 
-def calculate_margin(attended: int, total: int, target: float = 75.0) -> dict:
-    if total == 0:
-        return {"classes_needed": 0, "can_skip": 0}
-    current_pct = (attended / total) * 100
-    if current_pct < target:
-        return {
-            "classes_needed": max(0, math.ceil((0.75 * total - attended) / 0.25)),
-            "can_skip": 0,
-        }
-    return {
-        "classes_needed": 0,
-        "can_skip": max(0, math.floor((attended / 0.75) - total)),
+def save_user_cookies(
+    username: str,
+    cookies: List[Dict[str, Any]],
+    user_agent: Optional[str] = None,
+) -> None:
+    payload = {
+        "username": username.strip(),
+        "user_agent": user_agent or DEFAULT_UA,
+        "cookies": cookies,
     }
+    _MEMORY_SESSIONS[username.strip()] = payload
+    cookie_file = os.path.join(_user_dir(username), "session_cookies.json")
+    with open(cookie_file, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
 
 
-def get_session(username: str) -> cf_requests.Session:
-    cookies_path = get_cookies_path(username)
-    if not os.path.exists(cookies_path):
-        raise ValueError("No active session found on server. Sign in from your Mac first.")
+def load_user_cookies(username: str) -> Optional[Dict[str, Any]]:
+    key = username.strip()
+    if key in _MEMORY_SESSIONS:
+        return _MEMORY_SESSIONS[key]
+    cookie_file = os.path.join(_user_dir(key), "session_cookies.json")
+    if os.path.exists(cookie_file):
+        try:
+            with open(cookie_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            _MEMORY_SESSIONS[key] = data
+            return data
+        except Exception:
+            return None
+    return None
 
-    with open(cookies_path, "r") as f:
-        data = json.load(f)
 
-    s = cf_requests.Session(impersonate="chrome")
-    s.headers.update({
-        "User-Agent": data.get("user_agent") or DEFAULT_UA,
-        "X-Requested-With": "XMLHttpRequest",
-        "Referer": "https://s.amizone.net/Home",
-    })
-    for c in data.get("cookies", []):
-        s.cookies.set(
-            c["name"],
-            c["value"],
-            domain=c.get("domain") or ".amizone.net",
-            path=c.get("path") or "/",
+def _build_session(saved: Optional[Dict[str, Any]] = None) -> cffi_requests.Session:
+    session = cffi_requests.Session(impersonate="chrome")
+    ua = (saved or {}).get("user_agent") or DEFAULT_UA
+    session.headers.update(
+        {
+            "User-Agent": ua,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+    )
+    if saved:
+        for c in saved.get("cookies", []):
+            name = c.get("name")
+            value = c.get("value")
+            if not name or value is None:
+                continue
+            domain = c.get("domain") or "s.amizone.net"
+            path = c.get("path") or "/"
+            session.cookies.set(name, value, domain=domain, path=path)
+    return session
+
+
+def _attempt_direct_login(username: str, password: str) -> cffi_requests.Session:
+    """Logs in directly with roll number + password when no valid session cookies exist."""
+    session = _build_session()
+    landing = session.get(f"{BASE_URL}/", timeout=30, allow_redirects=True)
+    soup = BeautifulSoup(landing.text, "html.parser")
+
+    form = soup.find("form")
+    action = form.get("action") if form and form.get("action") else "/"
+    login_url = urljoin(str(landing.url), action)
+
+    payload: Dict[str, str] = {}
+    if form:
+        for inp in form.find_all("input"):
+            name = inp.get("name")
+            if name:
+                payload[name] = inp.get("value", "")
+
+    # Ensure username & password keys are populated regardless of casing
+    user_key = next((k for k in payload if "user" in k.lower()), "UserName")
+    pass_key = next((k for k in payload if "pass" in k.lower()), "Password")
+    payload[user_key] = username
+    payload[pass_key] = password
+
+    resp = session.post(
+        login_url,
+        data=payload,
+        headers={
+            "Referer": str(landing.url),
+            "Origin": BASE_URL,
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        timeout=30,
+        allow_redirects=True,
+    )
+
+    body_lower = resp.text.lower()
+    if "turnstile" in body_lower or "cf-challenge" in body_lower:
+        raise ValueError(
+            "Amizone requested browser verification (Turnstile) for this login. "
+            "Sign in once via the Mac dashboard or browser to sync cookies."
         )
-    return s
+
+    if "/home" not in str(resp.url).lower() and "logout" not in body_lower and "my courses" not in body_lower:
+        raise ValueError("Invalid Roll Number / Password or session expired on Amizone.")
+
+    # Persist newly acquired cookies for this roll number
+    exported = [
+        {"name": k, "value": v, "domain": "s.amizone.net", "path": "/"}
+        for k, v in session.cookies.get_dict().items()
+    ]
+    if exported:
+        save_user_cookies(username, exported, DEFAULT_UA)
+
+    return session
 
 
-def parse_modal_html(html: str) -> list:
-    soup = BeautifulSoup(html, "html.parser")
-    logs = []
-    for row in soup.select("tbody tr"):
-        cols = [c.get_text(strip=True) for c in row.find_all("td")]
-        if len(cols) >= 5 and re.match(r"\d{2}/\d{2}/\d{4}", cols[1]):
-            date_str = cols[1]
-            logs.append({
-                "sno": int(cols[0]) if cols[0].isdigit() else cols[0],
-                "date": date_str,
-                "day": datetime.strptime(date_str, "%d/%m/%Y").strftime("%A"),
-                "timings": cols[2],
-                "present": int(cols[3]) if cols[3].isdigit() else 0,
-                "absent": int(cols[4]) if cols[4].isdigit() else 0,
-                "remarks": cols[5] if len(cols) > 5 else "",
-            })
-    return logs
+def _parse_int_pair(text: str) -> tuple[int, int]:
+    nums = [int(n) for n in re.findall(r"\d+", text or "")]
+    if len(nums) >= 2:
+        return nums[0], nums[1]
+    return 0, 0
 
 
-def _fetch_modal(session: cf_requests.Session, modal_path: str) -> list:
+def _compute_margins(attended: int, total: int, target: float = 75.0) -> tuple[int, int]:
+    if total <= 0:
+        return 0, 0
+    pct = (attended / total) * 100.0
+    if pct >= target:
+        can_skip = max(0, math.floor((attended * 100.0 / target) - total))
+        return can_skip, 0
+    needed = max(0, math.ceil((target * total - 100.0 * attended) / (100.0 - target)))
+    return 0, needed
+
+
+def _fetch_date_logs(session: cffi_requests.Session, detail_url: str) -> List[Dict[str, Any]]:
     try:
-        r = session.get("https://s.amizone.net" + modal_path, timeout=15)
-        if r.status_code == 200:
-            return parse_modal_html(r.text)
+        r = session.get(detail_url, headers={"X-Requested-With": "XMLHttpRequest"}, timeout=25)
+        if not r.ok:
+            return []
+        soup = BeautifulSoup(r.text, "html.parser")
+        logs: List[Dict[str, Any]] = []
+        for tr in soup.select("table tbody tr"):
+            cols = [td.get_text(" ", strip=True) for td in tr.find_all("td")]
+            if len(cols) < 3:
+                continue
+            date_str = next((c for c in cols if re.match(r"\d{2}/\d{2}/\d{4}", c)), cols[0])
+            day_str = next(
+                (c for c in cols if c.lower()[:3] in {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}),
+                "",
+            )
+            timing_str = next((c for c in cols if ":" in c and ("am" in c.lower() or "pm" in c.lower() or "-" in c)), "")
+            row_text = " ".join(cols).lower()
+            present = len(re.findall(r"\bpresent\b|\bp\b", row_text))
+            absent = len(re.findall(r"\babsent\b|\ba\b", row_text))
+            if present == 0 and absent == 0:
+                if "absent" in row_text:
+                    absent = 1
+                elif "present" in row_text:
+                    present = 1
+            logs.append(
+                {
+                    "date": date_str,
+                    "day": day_str,
+                    "timings": timing_str,
+                    "present": present,
+                    "absent": absent,
+                }
+            )
+        return logs
     except Exception:
-        pass
-    return []
+        return []
 
 
-def fetch_all_attendance(username: str, include_date_logs: bool = True) -> list:
-    t0 = time.perf_counter()
-    session = get_session(username)
+def _scrape_courses(session: cffi_requests.Session, include_date_logs: bool) -> List[Dict[str, Any]]:
+    endpoints = [
+        f"{BASE_URL}/Academics/MyCourses",
+        f"{BASE_URL}/Academics/MyCourses/Index",
+        f"{BASE_URL}/Home",
+    ]
+    html = ""
+    for url in endpoints:
+        r = session.get(url, headers={"X-Requested-With": "XMLHttpRequest"}, timeout=30, allow_redirects=True)
+        if r.ok and ("course" in r.text.lower() or "attendance" in r.text.lower()):
+            if "userName" in r.text and "password" in r.text.lower() and "logout" not in r.text.lower():
+                raise ValueError("Session expired on Amizone. Please sign in again.")
+            html = r.text
+            if "<table" in html.lower():
+                break
 
-    res = session.get("https://s.amizone.net/Academics/MyCourses", timeout=20)
-    if "UserName" in res.text or res.status_code != 200:
+    if not html:
         raise ValueError("Session expired on Amizone. Please sign in again.")
 
-    soup = BeautifulSoup(res.text, "html.parser")
-    all_courses = []
-    modal_jobs = []
+    soup = BeautifulSoup(html, "html.parser")
+    courses: List[Dict[str, Any]] = []
 
-    for table in soup.select("table"):
-        headers = [th.get_text(strip=True) for th in table.select("th")]
-        if "Attendance" not in headers:
+    for tr in soup.select("table tbody tr"):
+        tds = tr.find_all("td")
+        if len(tds) < 4:
+            continue
+        texts = [td.get_text(" ", strip=True) for td in tds]
+        code = texts[0].strip()
+        name = texts[1].strip()
+        if not code or code.lower() in {"course code", "s.no", "sno"}:
             continue
 
-        is_flexi = "Group Name" in headers
+        attended, total = 0, 0
+        for t in texts[2:]:
+            if "/" in t:
+                a, tot = _parse_int_pair(t)
+                if tot > 0:
+                    attended, total = a, tot
+                    break
 
-        for row in table.select("tbody tr"):
-            cols = [c.get_text(" ", strip=True) for c in row.find_all("td")]
-            if len(cols) < 6:
-                continue
+        if total == 0:
+            nums = [int(x) for t in texts[2:] for x in re.findall(r"^\d+$", t)]
+            if len(nums) >= 2 and nums[1] >= nums[0]:
+                attended, total = nums[0], nums[1]
 
-            if is_flexi:
-                group_name, course_code, course_name, course_type, att_text = (
-                    cols[0], cols[1], cols[2], cols[3], cols[6]
-                )
-            else:
-                group_name, course_code, course_name, course_type, att_text = (
-                    "Core", cols[0], cols[1], cols[2], cols[5]
-                )
+        pct = round((attended / total) * 100.0, 2) if total > 0 else 0.0
+        can_skip, classes_needed = _compute_margins(attended, total)
 
-            match = re.search(r"(\d+)\s*/\s*(\d+)\s*\(([\d.]+)\)", att_text)
-            attended = int(match.group(1)) if match else 0
-            total = int(match.group(2)) if match else 0
-            percentage = float(match.group(3)) if match else 0.0
-            margin = calculate_margin(attended, total)
+        date_logs: List[Dict[str, Any]] = []
+        if include_date_logs:
+            link = tr.find("a", href=True)
+            if link and "javascript" not in link["href"].lower():
+                date_logs = _fetch_date_logs(session, urljoin(BASE_URL, link["href"]))
 
-            course_idx = len(all_courses)
-            if include_date_logs and match:
-                btn = row.find_all("td")[-1].find(["a", "button"])
-                if btn:
-                    href = btn.get("href", "")
-                    onclick = btn.get("onclick", "")
-                    url_match = re.search(r"(/Academics/[^'\"\s)]+)", href + " " + onclick)
-                    if url_match:
-                        modal_jobs.append((course_idx, url_match.group(1)))
-
-            all_courses.append({
-                "category": group_name,
-                "course_code": course_code,
-                "course_name": course_name,
-                "type": course_type,
+        courses.append(
+            {
+                "course_code": code,
+                "course_name": name,
                 "attended": attended,
                 "total": total,
-                "percentage": percentage,
-                "status": "Safe" if percentage >= 75.0 else "Shortage",
-                "classes_needed": margin["classes_needed"],
-                "can_skip": margin["can_skip"],
-                "date_logs": [],
-            })
-
-    if modal_jobs:
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            future_to_idx = {
-                pool.submit(_fetch_modal, session, path): idx
-                for idx, path in modal_jobs
+                "percentage": pct,
+                "can_skip": can_skip,
+                "classes_needed": classes_needed,
+                "date_logs": date_logs,
             }
-            for fut in as_completed(future_to_idx):
-                idx = future_to_idx[fut]
-                all_courses[idx]["date_logs"] = fut.result()
+        )
 
-    print(f"[fetch] {len(all_courses)} courses for {username} in {(time.perf_counter()-t0)*1000:.0f}ms", flush=True)
-    return all_courses
+    return courses
+
+
+def fetch_all_attendance(
+    username: str,
+    password: Optional[str] = None,
+    include_date_logs: bool = True,
+) -> List[Dict[str, Any]]:
+    saved = load_user_cookies(username)
+    if saved:
+        try:
+            session = _build_session(saved)
+            courses = _scrape_courses(session, include_date_logs=include_date_logs)
+            if courses:
+                return courses
+        except ValueError:
+            if not password:
+                raise
+
+    if password:
+        session = _attempt_direct_login(username, password)
+        return _scrape_courses(session, include_date_logs=include_date_logs)
+
+    raise ValueError("No active session found on server. Enter your password or sign in from your Mac first.")

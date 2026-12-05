@@ -21,7 +21,7 @@ app.add_middleware(
 
 scrape_lock = threading.Lock()
 _CACHE: dict[tuple[str, bool], tuple[float, list]] = {}
-_SAVED_CREDS: dict[str, str] = {}  # Optional in-memory saved passwords per username
+_SAVED_CREDS: dict[str, str] = {}
 CACHE_TTL_SECONDS = 20.0
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -35,12 +35,12 @@ class AttendanceRequest(BaseModel):
     user_agent: Optional[str] = None
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"status": "ok", "service": "amizone-api"}
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def web_app():
     index_path = os.path.join(BASE_DIR, "index.html")
     with open(index_path, "r", encoding="utf-8") as f:
@@ -55,7 +55,7 @@ def save_session(req: AttendanceRequest):
 
     if req.save_password and req.password:
         _SAVED_CREDS[username] = req.password
-    elif username in _SAVED_CREDS and not req.save_password:
+    elif not req.save_password:
         _SAVED_CREDS.pop(username, None)
 
     if req.cookies:
@@ -76,6 +76,7 @@ def attendance(req: AttendanceRequest):
     if not username:
         raise HTTPException(status_code=400, detail="Student ID is required.")
 
+    effective_password = req.password or _SAVED_CREDS.get(username)
     if req.save_password and req.password:
         _SAVED_CREDS[username] = req.password
 
@@ -96,6 +97,7 @@ def attendance(req: AttendanceRequest):
         try:
             courses = fetch_all_attendance(
                 username=username,
+                password=effective_password,
                 include_date_logs=req.include_date_logs,
             )
         except ValueError as exc:
