@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Amizone Waterline</title>
+  <style>
+    :root {
+      --bg: #f5f5f7;
+      --card: #ffffff;
+      --field: #f2f2f4;
+      --border: #e0e0e5;
+      --text: #1d1d1f;
+      --muted: #6e6e73;
+      --blue: #007aff;
+      --blue-down: #0062cc;
+      --green: #248a3d;
+      --red: #d70015;
+      --green-bar: #34c759;
+      --red-bar: #ff453a;
+      --water-safe: #5ac8fa;
+      --water-low: #ff6b61;
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+
+    .hidden { display: none !important; }
+
+    .login-wrap {
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.03);
+    }
+    .login-card {
+      width: 100%;
+      max-width: 390px;
+      padding: 32px 26px;
+    }
+    .login-card h1 {
+      margin: 0 0 4px;
+      font-size: 24px;
+      text-align: center;
+    }
+    .login-card p.sub {
+      margin: 0 0 24px;
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+    }
+    label.field-lbl {
+      display: block;
+      font-size: 13px;
+      font-weight: 500;
+      margin-bottom: 6px;
+    }
+    input.txt {
+      width: 100%;
+      padding: 12px 14px;
+      font-size: 16px;
+      border-radius: 11px;
+      border: 1px solid #d1d1d6;
+      background: var(--card);
+      color: var(--text);
+      outline: none;
+      margin-bottom: 16px;
+    }
+    input.txt:focus { border-color: var(--blue); }
+
+    .btn {
+      width: 100%;
+      padding: 12px 16px;
+      border: none;
+      border-radius: 11px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: var(--blue); color: #fff; }
+    .btn-primary:active { background: var(--blue-down); }
+    .btn-secondary { background: var(--field); color: var(--blue); margin-top: 10px; }
+    .btn-danger { background: #e6e6ea; color: var(--red); width: auto; padding: 8px 14px; font-size: 13px; }
+    .btn-sm { width: auto; padding: 8px 14px; font-size: 13px; }
+
+    .status-msg {
+      margin-top: 14px;
+      font-size: 13px;
+      color: var(--muted);
+      text-align: center;
+      line-height: 1.4;
+    }
+    .status-msg.err { color: var(--red); }
+
+    .container {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 16px 16px 40px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+    .brand strong { font-size: 18px; }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .actions { display: flex; gap: 8px; }
+
+    .controls {
+      display: flex;
+      gap: 10px;
+      margin-top: 12px;
+      flex-wrap: wrap;
+    }
+    .search-box {
+      flex: 1;
+      min-width: 160px;
+      padding: 9px 12px;
+      font-size: 15px;
+      border-radius: 10px;
+      border: 1px solid #d1d1d6;
+      background: var(--card);
+      outline: none;
+    }
+    .seg {
+      display: inline-flex;
+      background: #e3e3e8;
+      padding: 3px;
+      border-radius: 10px;
+    }
+    .seg button {
+      border: none;
+      background: transparent;
+      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--muted);
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .seg button.active {
+      background: var(--card);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+
+    .headline { margin: 18px 0 12px; }
+    .headline h2 { margin: 0; font-size: 23px; line-height: 1.2; }
+    .headline p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+
+    .tanks-card {
+      padding: 16px 12px;
+      position: relative;
+      overflow-x: auto;
+    }
+    .tanks-row {
+      display: flex;
+      align-items: flex-end;
+      gap: 14px;
+      min-height: 220px;
+      padding: 22px 36px 4px 8px;
+      position: relative;
+    }
+    .target-line {
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      bottom: 84px;
+      border-top: 1.5px dashed var(--text);
+      pointer-events: none;
+      z-index: 2;
+    }
+    .target-line span {
+      position: absolute;
+      right: 0;
+      top: -10px;
+      background: var(--card);
+      padding: 0 4px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .tank-item {
+      flex: 1 0 76px;
+      max-width: 115px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      cursor: pointer;
+      user-select: none;
+    }
+    .tank-pct {
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    .tank-tube {
+      width: 100%;
+      height: 150px;
+      background: var(--field);
+      border-radius: 14px;
+      position: relative;
+      overflow: hidden;
+      transition: transform 0.15s, box-shadow 0.15s;
+    }
+    .tank-item.selected .tank-tube {
+      box-shadow: 0 0 0 2.5px var(--text);
+    }
+    .tank-fill {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      transition: height 0.45s ease;
+    }
+    .tank-fill.safe { background: var(--water-safe); }
+    .tank-fill.low { background: var(--water-low); }
+    .tank-item.selected .tank-fill.safe { background: var(--blue); }
+    .tank-item.selected .tank-fill.low { background: var(--red); }
+
+    .tank-code {
+      margin-top: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      text-align: center;
+    }
+    .tank-note {
+      margin-top: 2px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .tabs-wrap {
+      display: flex;
+      justify-content: center;
+      margin: 14px 0;
+    }
+    .tab-panel { padding: 16px; }
+
+    .map-legend { font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+    .map-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .map-code {
+      width: 74px;
+      flex-shrink: 0;
+      font-size: 12px;
+      font-weight: 700;
+      padding-top: 2px;
+    }
+    .map-dots {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 4px;
+    }
+    .dot.p { background: var(--green-bar); }
+    .dot.a { background: var(--red-bar); }
+
+    .table-wrap { overflow-x: auto; max-height: 360px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left;
+      color: var(--muted);
+      font-size: 12px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      background: var(--card);
+    }
+    td { padding: 10px; border-bottom: 1px solid #f0f0f3; white-space: nowrap; }
+    tr:nth-child(even) td { background: #fafafb; }
+    .st-present { color: var(--green); font-weight: 600; }
+    .st-absent { color: var(--red); font-weight: 600; }
+    .st-mixed { color: #a05a00; font-weight: 600; }
+
+    .sim-title { font-size: 16px; font-weight: 700; margin-bottom: 6px; }
+    .sim-sub { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--blue);
+      margin-bottom: 16px;
+    }
+    .sim-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .sim-tile {
+      background: var(--bg);
+      padding: 14px;
+      border-radius: 12px;
+    }
+    .sim-tile .lbl { font-size: 12px; color: var(--muted); }
+    .sim-tile .val { font-size: 24px; font-weight: 700; margin: 4px 0; }
+    .sim-tile .det { font-size: 12px; color: var(--muted); }
+
+    @media (max-width: 600px) {
+      .headline h2 { font-size: 20px; }
+      .sim-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+
+  <div id="loginView" class="login-wrap">
+    <div class="card login-card">
+      <h1>Amizone Attendance</h1>
+      <p class="sub">Enter your Student ID to load your synced session</p>
+
+      <label class="field-lbl" for="userIdInput">Student ID</label>
+      <input id="userIdInput" class="txt" type="text" placeholder="e.g. A23052..." autocomplete="username" />
+
+      <button id="signInBtn" class="btn btn-primary" onclick="handleLogin()">View Attendance</button>
+      <button id="cachedBtn" class="btn btn-secondary hidden" onclick="openCached()">Open Last Saved Snapshot</button>
+
+      <div id="loginStatus" class="status-msg"></div>
+    </div>
+  </div>
+
+  <div id="dashView" class="container hidden">
+    <div class="topbar">
+      <div class="brand">
+        <strong>Waterline</strong>
+        <span id="userBadge"></span>
+      </div>
+      <div class="actions">
+        <button id="refreshBtn" class="btn btn-primary btn-sm" onclick="handleRefresh()">Refresh</button>
+        <button class="btn btn-danger" onclick="logout()">Log Out</button>
+      </div>
+    </div>
+
+    <div class="controls">
+      <input id="searchInput" class="search-box" type="search" placeholder="Search subject code or name…" oninput="renderAll()" />
+      <div class="seg" id="filterSeg">
+        <button class="active" data-val="ALL" onclick="setFilter('ALL')">All</button>
+        <button data-val="SHORTAGE" onclick="setFilter('SHORTAGE')">Below 75%</button>
+        <button data-val="SAFE" onclick="setFilter('SAFE')">Safe</button>
+      </div>
+    </div>
+
+    <div class="headline">
+      <h2 id="pageTitle"></h2>
+      <p id="insightLbl"></p>
+    </div>
+
+    <div class="card tanks-card">
+      <div class="target-line"><span>75%</span></div>
+      <div id="tanksRow" class="tanks-row"></div>
+    </div>
+
+    <div class="tabs-wrap">
+      <div class="seg" id="tabSeg">
+        <button class="active" data-tab="map" onclick="setTab('map')">Class Map</button>
+        <button data-tab="logs" onclick="setTab('logs')">Daily Log</button>
+        <button data-tab="sim" onclick="setTab('sim')">Planner</button>
+      </div>
+    </div>
+
+    <div class="card tab-panel">
+      <div id="tab-map"></div>
+      <div id="tab-logs" class="hidden"></div>
+      <div id="tab-sim" class="hidden"></div>
+    </div>
+  </div>
+
+  <script>
+    const TARGET = 75.0;
+    let courses = [];
+    let currentUser = "";
+    let selectedCode = null;
+    let filterMode = "ALL";
+    let activeTab = "map";
+    let simCount = 3;
+
+    (function init() {
+      const savedUser = localStorage.getItem("amizone_user");
+      if (savedUser) document.getElementById("userIdInput").value = savedUser;
+      if (localStorage.getItem("amizone_courses")) {
+        document.getElementById("cachedBtn").classList.remove("hidden");
+      }
+      document.getElementById("userIdInput").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") handleLogin();
+      });
+    })();
+
+    async function fetchCourses(username) {
+      const res = await fetch("/attendance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, include_date_logs: true })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to fetch attendance");
+      return data.courses || [];
+    }
+
+    async function handleLogin() {
+      const username = document.getElementById("userIdInput").value.trim();
+      const status = document.getElementById("loginStatus");
+      const btn = document.getElementById("signInBtn");
+
+      if (!username) {
+        status.className = "status-msg err";
+        status.textContent = "Please enter your Student ID.";
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = "Loading…";
+      status.className = "status-msg";
+      status.textContent = "Fetching your attendance from server…";
+
+      try {
+        const list = await fetchCourses(username);
+        courses = list;
+        currentUser = username;
+        selectedCode = null;
+        localStorage.setItem("amizone_user", username);
+        localStorage.setItem("amizone_courses", JSON.stringify(list));
+        openDashboard();
+      } catch (err) {
+        status.className = "status-msg err";
+        status.textContent = err.message + " (If session expired, sign in once on your Mac to refresh cookies.)";
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "View Attendance";
+      }
+    }
+
+    function openCached() {
+      try {
+        courses = JSON.parse(localStorage.getItem("amizone_courses") || "[]");
+        currentUser = localStorage.getItem("amizone_user") || "";
+        selectedCode = null;
+        if (courses.length) openDashboard();
+      } catch (e) {}
+    }
+
+    async function handleRefresh() {
+      if (!currentUser) return;
+      const btn = document.getElementById("refreshBtn");
+      btn.disabled = true;
+      btn.textContent = "Syncing…";
+      try {
+        const list = await fetchCourses(currentUser);
+        courses = list;
+        localStorage.setItem("amizone_courses", JSON.stringify(list));
+        renderAll();
+      } catch (err) {
+        alert("Sync failed: " + err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Refresh";
+      }
+    }
+
+    function logout() {
+      document.getElementById("dashView").classList.add("hidden");
+      document.getElementById("loginView").classList.remove("hidden");
+      document.getElementById("loginStatus").textContent = "";
+      if (localStorage.getItem("amizone_courses")) {
+        document.getElementById("cachedBtn").classList.remove("hidden");
+      }
+    }
+
+    function openDashboard() {
+      document.getElementById("loginView").classList.add("hidden");
+      document.getElementById("dashView").classList.remove("hidden");
+      document.getElementById("userBadge").textContent = currentUser ? `ID ${currentUser}` : "Offline snapshot";
+      renderAll();
+    }
+
+    function setFilter(mode) {
+      filterMode = mode;
+      document.querySelectorAll("#filterSeg button").forEach(b => {
+        b.classList.toggle("active", b.dataset.val === mode);
+      });
+      renderTanks();
+    }
+
+    function setTab(tab) {
+      activeTab = tab;
+      document.querySelectorAll("#tabSeg button").forEach(b => {
+        b.classList.toggle("active", b.dataset.tab === tab);
+      });
+      ["map", "logs", "sim"].forEach(k => {
+        document.getElementById(`tab-${k}`).classList.toggle("hidden", k !== tab);
+      });
+    }
+
+    function getSelectedCourse() {
+      return courses.find(c => c.course_code === selectedCode) || null;
+    }
+
+    function renderAll() {
+      renderHeader();
+      renderTanks();
+      renderMap();
+      renderLogs();
+      renderSim();
+    }
+
+    function renderHeader() {
+      const titleEl = document.getElementById("pageTitle");
+      const subEl = document.getElementById("insightLbl");
+      const c = getSelectedCourse();
+
+      if (!c) {
+        const att = courses.reduce((s, x) => s + x.attended, 0);
+        const tot = courses.reduce((s, x) => s + x.total, 0);
+        const pct = tot ? (att / tot) * 100 : 0;
+        const gap = pct - TARGET;
+        const low = courses.filter(x => x.percentage < TARGET).length;
+        titleEl.textContent = `You're ${Math.abs(gap).toFixed(1)} points ${gap >= 0 ? "above" : "below"} the line`;
+        titleEl.style.color = gap >= 0 ? "var(--green)" : "var(--red)";
+        subEl.textContent = `${pct.toFixed(1)}% overall · ${att} of ${tot} classes · ${low} of ${courses.length} subjects below 75% · tap a tank to inspect`;
+      } else {
+        const safe = c.percentage >= TARGET;
+        titleEl.textContent = safe
+          ? `${c.course_code}: you can skip ${c.can_skip} more`
+          : `${c.course_code}: attend the next ${c.classes_needed} in a row`;
+        titleEl.style.color = safe ? "var(--green)" : "var(--red)";
+        subEl.textContent = `${c.course_name} · ${c.percentage}% · ${c.attended} of ${c.total} classes · tap tank again for overview`;
+      }
+    }
+
+    function renderTanks() {
+      const row = document.getElementById("tanksRow");
+      const q = document.getElementById("searchInput").value.trim().toLowerCase();
+      const shown = courses.filter(c => {
+        if (filterMode === "SHORTAGE" && c.percentage >= TARGET) return false;
+        if (filterMode === "SAFE" && c.percentage < TARGET) return false;
+        return c.course_code.toLowerCase().includes(q) || c.course_name.toLowerCase().includes(q);
+      });
+
+      if (!shown.length) {
+        row.innerHTML = `<div style="width:100%;text-align:center;color:var(--muted);padding:60px 0;">No matching subjects</div>`;
+        return;
+      }
+
+      row.innerHTML = shown.map(c => {
+        const safe = c.percentage >= TARGET;
+        const sel = c.course_code === selectedCode;
+        const pct = Math.max(0, Math.min(100, c.percentage));
+        const note = safe ? `skip ${c.can_skip}` : `need ${c.classes_needed}`;
+        return `
+          <div class="tank-item ${sel ? "selected" : ""}" onclick="toggleTank('${c.course_code}')">
+            <div class="tank-pct" style="color:${safe ? "var(--green)" : "var(--red)"}">${c.percentage.toFixed(1)}%</div>
+            <div class="tank-tube">
+              <div class="tank-fill ${safe ? "safe" : "low"}" style="height:${pct}%"></div>
+            </div>
+            <div class="tank-code">${c.course_code}</div>
+            <div class="tank-note">${note}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function toggleTank(code) {
+      selectedCode = (selectedCode === code) ? null : code;
+      renderAll();
+    }
+
+    function parseDate(str) {
+      const m = String(str || "").match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+      return m ? new Date(`${m[3]}-${m[2]}-${m[1]}`).getTime() : 0;
+    }
+
+    function renderMap() {
+      const el = document.getElementById("tab-map");
+      const sel = getSelectedCourse();
+      const targets = sel ? [sel] : courses;
+
+      let html = `<div class="map-legend">Every class, oldest first. Green = present, red = absent.</div>`;
+      targets.forEach(c => {
+        const logs = [...(c.date_logs || [])].sort((a, b) => parseDate(a.date) - parseDate(b.date));
+        let dots = "";
+        logs.forEach(l => {
+          for (let i = 0; i < (l.present || 0); i++) dots += `<span class="dot p" title="${l.date} Present"></span>`;
+          for (let i = 0; i < (l.absent || 0); i++) dots += `<span class="dot a" title="${l.date} Absent"></span>`;
+        });
+        if (!dots) dots = `<span style="font-size:12px;color:var(--muted)">No date-wise logs</span>`;
+        html += `<div class="map-row"><div class="map-code">${c.course_code}</div><div class="map-dots">${dots}</div></div>`;
+      });
+      el.innerHTML = html;
+    }
+
+    function renderLogs() {
+      const el = document.getElementById("tab-logs");
+      const sel = getSelectedCourse();
+      const targets = sel ? [sel] : courses;
+      let rows = "";
+
+      targets.forEach(c => {
+        [...(c.date_logs || [])].reverse().forEach(l => {
+          const p = l.present || 0, a = l.absent || 0;
+          let st = `Absent (${a})`, cls = "st-absent";
+          if (p && a) { st = `${p} present, ${a} absent`; cls = "st-mixed"; }
+          else if (p) { st = `Present (${p})`; cls = "st-present"; }
+          rows += `<tr>
+            <td><strong>${c.course_code}</strong></td>
+            <td>${l.date || ""}</td>
+            <td>${l.day || ""}</td>
+            <td>${l.timings || ""}</td>
+            <td class="${cls}">${st}</td>
+          </tr>`;
+        });
+      });
+
+      el.innerHTML = `
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Course</th><th>Date</th><th>Day</th><th>Timings</th><th>Status</th></tr></thead>
+            <tbody>${rows || `<tr><td colspan="5" style="text-align:center;color:var(--muted)">No logs available</td></tr>`}</tbody>
+          </table>
+        </div>`;
+    }
+
+    function renderSim() {
+      const el = document.getElementById("tab-sim");
+      const c = getSelectedCourse();
+      let att, tot, title;
+      if (!c) {
+        att = courses.reduce((s, x) => s + x.attended, 0);
+        tot = courses.reduce((s, x) => s + x.total, 0);
+        title = "Overall projection";
+      } else {
+        att = c.attended;
+        tot = c.total;
+        title = `${c.course_code} · ${c.course_name}`;
+      }
+
+      const attPct = ((att + simCount) / (tot + simCount)) * 100 || 0;
+      const skipPct = (att / (tot + simCount)) * 100 || 0;
+
+      el.innerHTML = `
+        <div class="sim-title">${title}</div>
+        <div class="sim-sub">Upcoming classes: <span id="simCountLbl">${simCount}</span></div>
+        <input type="range" min="1" max="20" value="${simCount}" oninput="updateSim(this.value)" />
+        <div class="sim-grid">
+          <div class="sim-tile">
+            <div class="lbl">If you attend all</div>
+            <div class="val" style="color:${attPct >= TARGET ? "var(--green)" : "var(--red)"}">${attPct.toFixed(1)}%</div>
+            <div class="det">${att + simCount} of ${tot + simCount} classes</div>
+          </div>
+          <div class="sim-tile">
+            <div class="lbl">If you skip all</div>
+            <div class="val" style="color:${skipPct >= TARGET ? "var(--green)" : "var(--red)"}">${skipPct.toFixed(1)}%</div>
+            <div class="det">${att} of ${tot + simCount} classes</div>
+          </div>
+        </div>`;
+    }
+
+    function updateSim(val) {
+      simCount = parseInt(val, 10) || 1;
+      renderSim();
+    }
+  </script>
+</body>
+</html>

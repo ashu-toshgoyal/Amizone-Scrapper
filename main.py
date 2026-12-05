@@ -1,14 +1,28 @@
+import os
 import threading
 import time
-from typing import Optional, List, Dict, Any
+from typing import Any, Dict, List, Optional
+
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
+
 from fetch_attendance import fetch_all_attendance, save_user_cookies
 
-app = FastAPI(title="Amizone API")
+app = FastAPI(title="Amizone Waterline")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 scrape_lock = threading.Lock()
 _CACHE: dict[tuple[str, bool], tuple[float, list]] = {}
 CACHE_TTL_SECONDS = 20.0
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 class AttendanceRequest(BaseModel):
@@ -18,18 +32,29 @@ class AttendanceRequest(BaseModel):
     user_agent: Optional[str] = None
 
 
-@app.get("/")
+@app.get("/health")
 def health():
     return {"status": "ok", "service": "amizone-api"}
 
 
+@app.get("/", response_class=HTMLResponse)
+def web_app():
+    index_path = os.path.join(BASE_DIR, "index.html")
+    with open(index_path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
 @app.post("/attendance")
 def attendance(req: AttendanceRequest):
-    cache_key = (req.username, req.include_date_logs)
+    username = req.username.strip()
+    if not username:
+        raise HTTPException(status_code=400, detail="Student ID is required.")
+
+    cache_key = (username, req.include_date_logs)
     has_new_cookies = bool(req.cookies)
 
     if has_new_cookies:
-        save_user_cookies(req.username, req.cookies, req.user_agent)
+        save_user_cookies(username, req.cookies, req.user_agent)
         _CACHE.pop(cache_key, None)
 
     now = time.monotonic()
@@ -41,7 +66,7 @@ def attendance(req: AttendanceRequest):
     with scrape_lock:
         try:
             courses = fetch_all_attendance(
-                username=req.username,
+                username=username,
                 include_date_logs=req.include_date_logs,
             )
         except ValueError as exc:
