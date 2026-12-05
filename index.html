@@ -56,7 +56,7 @@
       text-align: center;
     }
     .login-card p.sub {
-      margin: 0 0 24px;
+      margin: 0 0 22px;
       color: var(--muted);
       font-size: 13px;
       text-align: center;
@@ -76,9 +76,32 @@
       background: var(--card);
       color: var(--text);
       outline: none;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
     input.txt:focus { border-color: var(--blue); }
+
+    .save-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .save-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      color: var(--text);
+      font-weight: 500;
+    }
+    .save-check input {
+      width: 17px;
+      height: 17px;
+      accent-color: var(--blue);
+      cursor: pointer;
+    }
 
     .btn {
       width: 100%;
@@ -105,6 +128,7 @@
       line-height: 1.4;
     }
     .status-msg.err { color: var(--red); }
+    .status-msg.ok { color: var(--green); }
 
     .container {
       max-width: 1040px;
@@ -334,12 +358,23 @@
   <div id="loginView" class="login-wrap">
     <div class="card login-card">
       <h1>Amizone Attendance</h1>
-      <p class="sub">Enter your Student ID to load your synced session</p>
+      <p class="sub">Sign in with any Student ID & Password</p>
 
       <label class="field-lbl" for="userIdInput">Student ID</label>
-      <input id="userIdInput" class="txt" type="text" placeholder="e.g. A23052..." autocomplete="username" />
+      <input id="userIdInput" class="txt" type="text" placeholder="Enter Student ID" autocomplete="username" />
 
-      <button id="signInBtn" class="btn btn-primary" onclick="handleLogin()">View Attendance</button>
+      <label class="field-lbl" for="passwordInput">Password</label>
+      <input id="passwordInput" class="txt" type="password" placeholder="Enter Password" autocomplete="current-password" />
+
+      <div class="save-row">
+        <label class="save-check">
+          <input id="savePassCheck" type="checkbox" checked />
+          <span>Save</span>
+        </label>
+        <span id="savedIndicator"></span>
+      </div>
+
+      <button id="signInBtn" class="btn btn-primary" onclick="handleLogin()">Save & View Attendance</button>
       <button id="cachedBtn" class="btn btn-secondary hidden" onclick="openCached()">Open Last Saved Snapshot</button>
 
       <div id="loginStatus" class="status-msg"></div>
@@ -396,6 +431,7 @@
     const TARGET = 75.0;
     let courses = [];
     let currentUser = "";
+    let currentPass = "";
     let selectedCode = null;
     let filterMode = "ALL";
     let activeTab = "map";
@@ -403,20 +439,61 @@
 
     (function init() {
       const savedUser = localStorage.getItem("amizone_user");
+      const savedPass = localStorage.getItem("amizone_pass");
+      const savedFlag = localStorage.getItem("amizone_save_flag");
+
       if (savedUser) document.getElementById("userIdInput").value = savedUser;
+      if (savedPass) {
+        document.getElementById("passwordInput").value = savedPass;
+        document.getElementById("savedIndicator").textContent = "Saved on device";
+      }
+      if (savedFlag === "false") {
+        document.getElementById("savePassCheck").checked = false;
+      }
       if (localStorage.getItem("amizone_courses")) {
         document.getElementById("cachedBtn").classList.remove("hidden");
       }
-      document.getElementById("userIdInput").addEventListener("keydown", (e) => {
+
+      document.getElementById("passwordInput").addEventListener("keydown", (e) => {
         if (e.key === "Enter") handleLogin();
       });
     })();
 
-    async function fetchCourses(username) {
+    function persistCredentials(username, password, shouldSave) {
+      if (shouldSave) {
+        localStorage.setItem("amizone_user", username);
+        if (password) localStorage.setItem("amizone_pass", password);
+        localStorage.setItem("amizone_save_flag", "true");
+        document.getElementById("savedIndicator").textContent = "Saved on device";
+      } else {
+        localStorage.removeItem("amizone_pass");
+        localStorage.setItem("amizone_save_flag", "false");
+        document.getElementById("savedIndicator").textContent = "";
+      }
+    }
+
+    async function syncSession(username, password, shouldSave) {
+      await fetch("/session/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username,
+          password: shouldSave ? password : null,
+          save_password: shouldSave
+        })
+      }).catch(() => {});
+    }
+
+    async function fetchCourses(username, password, shouldSave) {
       const res = await fetch("/attendance", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, include_date_logs: true })
+        body: JSON.stringify({
+          username,
+          password: password || null,
+          save_password: shouldSave,
+          include_date_logs: true
+        })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed to fetch attendance");
@@ -425,34 +502,40 @@
 
     async function handleLogin() {
       const username = document.getElementById("userIdInput").value.trim();
+      const password = document.getElementById("passwordInput").value;
+      const shouldSave = document.getElementById("savePassCheck").checked;
       const status = document.getElementById("loginStatus");
       const btn = document.getElementById("signInBtn");
 
-      if (!username) {
+      if (!username || !password) {
         status.className = "status-msg err";
-        status.textContent = "Please enter your Student ID.";
+        status.textContent = "Please enter both Student ID and Password.";
         return;
       }
 
       btn.disabled = true;
-      btn.textContent = "Loading…";
+      btn.textContent = "Saving & Loading…";
       status.className = "status-msg";
-      status.textContent = "Fetching your attendance from server…";
+      status.textContent = "Saving session & fetching attendance…";
+
+      persistCredentials(username, password, shouldSave);
+      await syncSession(username, password, shouldSave);
 
       try {
-        const list = await fetchCourses(username);
+        const list = await fetchCourses(username, password, shouldSave);
         courses = list;
         currentUser = username;
+        currentPass = password;
         selectedCode = null;
         localStorage.setItem("amizone_user", username);
         localStorage.setItem("amizone_courses", JSON.stringify(list));
         openDashboard();
       } catch (err) {
         status.className = "status-msg err";
-        status.textContent = err.message + " (If session expired, sign in once on your Mac to refresh cookies.)";
+        status.textContent = err.message + " (If this Student ID hasn't synced browser cookies yet, sign in with this ID & Password on your Mac once to sync cookies.)";
       } finally {
         btn.disabled = false;
-        btn.textContent = "View Attendance";
+        btn.textContent = "Save & View Attendance";
       }
     }
 
@@ -468,10 +551,11 @@
     async function handleRefresh() {
       if (!currentUser) return;
       const btn = document.getElementById("refreshBtn");
+      const shouldSave = document.getElementById("savePassCheck").checked;
       btn.disabled = true;
       btn.textContent = "Syncing…";
       try {
-        const list = await fetchCourses(currentUser);
+        const list = await fetchCourses(currentUser, currentPass, shouldSave);
         courses = list;
         localStorage.setItem("amizone_courses", JSON.stringify(list));
         renderAll();
