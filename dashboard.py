@@ -6,7 +6,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from datetime import datetime
 from tkinter import ttk, messagebox
-from fetch_attandance import fetch_all_attendance
+from fetch_attendance import fetch_all_attendance
 
 # --- Light palette, modelled on Apple's system colors ---
 BG = "#f5f5f7"            # Window background
