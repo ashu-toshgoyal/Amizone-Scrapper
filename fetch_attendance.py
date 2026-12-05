@@ -7,16 +7,16 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 from curl_cffi import requests as cffi_requests
+from playwright.sync_api import sync_playwright
 
 BASE_URL = "https://s.amizone.net"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "user_data")
 DEFAULT_UA = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (X11; Linux x86_64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 )
 
-# In-memory mirror so sessions survive rapid requests on Render
 _MEMORY_SESSIONS: Dict[str, Dict[str, Any]] = {}
 
 
@@ -81,60 +81,78 @@ def _build_session(saved: Optional[Dict[str, Any]] = None) -> cffi_requests.Sess
     return session
 
 
-def _attempt_direct_login(username: str, password: str) -> cffi_requests.Session:
-    """Logs in directly with roll number + password when no valid session cookies exist."""
-    session = _build_session()
-    landing = session.get(f"{BASE_URL}/", timeout=30, allow_redirects=True)
-    soup = BeautifulSoup(landing.text, "html.parser")
-
-    form = soup.find("form")
-    action = form.get("action") if form and form.get("action") else "/"
-    login_url = urljoin(str(landing.url), action)
-
-    payload: Dict[str, str] = {}
-    if form:
-        for inp in form.find_all("input"):
-            name = inp.get("name")
-            if name:
-                payload[name] = inp.get("value", "")
-
-    # Ensure username & password keys are populated regardless of casing
-    user_key = next((k for k in payload if "user" in k.lower()), "UserName")
-    pass_key = next((k for k in payload if "pass" in k.lower()), "Password")
-    payload[user_key] = username
-    payload[pass_key] = password
-
-    resp = session.post(
-        login_url,
-        data=payload,
-        headers={
-            "Referer": str(landing.url),
-            "Origin": BASE_URL,
-            "Content-Type": "application/x-www-form-urlencoded",
-        },
-        timeout=30,
-        allow_redirects=True,
-    )
-
-    body_lower = resp.text.lower()
-    if "turnstile" in body_lower or "cf-challenge" in body_lower:
-        raise ValueError(
-            "Amizone requested browser verification (Turnstile) for this login. "
-            "Sign in once via the Mac dashboard or browser to sync cookies."
+def _server_browser_login(username: str, password: str) -> Dict[str, Any]:
+    """Runs Chromium inside Render (via Xvfb) to pass Turnstile and log in any student."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=False,
+            args=[
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-blink-features=AutomationControlled",
+            ],
         )
+        context = browser.new_context(
+            viewport={"width": 1280, "height": 800},
+            user_agent=DEFAULT_UA,
+        )
+        context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+        )
+        page = context.new_page()
 
-    if "/home" not in str(resp.url).lower() and "logout" not in body_lower and "my courses" not in body_lower:
-        raise ValueError("Invalid Roll Number / Password or session expired on Amizone.")
+        try:
+            page.goto(f"{BASE_URL}/", wait_until="domcontentloaded", timeout=45000)
 
-    # Persist newly acquired cookies for this roll number
-    exported = [
-        {"name": k, "value": v, "domain": "s.amizone.net", "path": "/"}
-        for k, v in session.cookies.get_dict().items()
-    ]
-    if exported:
-        save_user_cookies(username, exported, DEFAULT_UA)
+            user_loc = page.locator(
+                "input[name='UserName'], input[id*='UserName' i], input[type='text']"
+            ).first
+            pass_loc = page.locator(
+                "input[name='Password'], input[id*='Password' i], input[type='password']"
+            ).first
 
-    return session
+            user_loc.wait_for(state="visible", timeout=20000)
+            user_loc.fill(username)
+            pass_loc.fill(password)
+
+            # Wait up to 12 seconds for Cloudflare Turnstile token to populate if present
+            for _ in range(24):
+                token = page.evaluate(
+                    """() => {
+                        const el = document.querySelector("input[name='cf-turnstile-response']");
+                        return el ? el.value : null;
+                    }"""
+                )
+                if token is None or len(token) > 10:
+                    break
+                page.wait_for_timeout(500)
+
+            submit_loc = page.locator("button[type='submit'], input[type='submit']").first
+            submit_loc.click()
+
+            page.wait_for_url("**/Home**", timeout=40000)
+            page.wait_for_timeout(1500)
+
+            cookies = context.cookies()
+            ua = page.evaluate("navigator.userAgent")
+            save_user_cookies(username, cookies, ua)
+            return {"username": username, "cookies": cookies, "user_agent": ua}
+        except Exception as exc:
+            body_text = ""
+            try:
+                body_text = page.inner_text("body").lower()
+            except Exception:
+                pass
+            if "invalid" in body_text or "incorrect" in body_text:
+                raise ValueError("Invalid Student ID or Password.")
+            raise ValueError(f"Amizone login did not complete ({page.url}). Please retry in a few seconds.")
+        finally:
+            try:
+                context.close()
+                browser.close()
+            except Exception:
+                pass
 
 
 def _parse_int_pair(text: str) -> tuple[int, int]:
@@ -204,14 +222,14 @@ def _scrape_courses(session: cffi_requests.Session, include_date_logs: bool) -> 
     for url in endpoints:
         r = session.get(url, headers={"X-Requested-With": "XMLHttpRequest"}, timeout=30, allow_redirects=True)
         if r.ok and ("course" in r.text.lower() or "attendance" in r.text.lower()):
-            if "userName" in r.text and "password" in r.text.lower() and "logout" not in r.text.lower():
-                raise ValueError("Session expired on Amizone. Please sign in again.")
+            if "username" in r.text.lower() and "password" in r.text.lower() and "logout" not in r.text.lower():
+                raise ValueError("Session expired on Amizone.")
             html = r.text
             if "<table" in html.lower():
                 break
 
     if not html:
-        raise ValueError("Session expired on Amizone. Please sign in again.")
+        raise ValueError("Session expired on Amizone.")
 
     soup = BeautifulSoup(html, "html.parser")
     courses: List[Dict[str, Any]] = []
@@ -277,11 +295,11 @@ def fetch_all_attendance(
             if courses:
                 return courses
         except ValueError:
-            if not password:
-                raise
+            pass
 
-    if password:
-        session = _attempt_direct_login(username, password)
-        return _scrape_courses(session, include_date_logs=include_date_logs)
+    if not password:
+        raise ValueError("Please enter your password to sign in.")
 
-    raise ValueError("No active session found on server. Enter your password or sign in from your Mac first.")
+    fresh_session_data = _server_browser_login(username, password)
+    session = _build_session(fresh_session_data)
+    return _scrape_courses(session, include_date_logs=include_date_logs)
