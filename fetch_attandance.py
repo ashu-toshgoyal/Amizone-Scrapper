@@ -3,10 +3,16 @@ import json
 import re
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-import requests
 from bs4 import BeautifulSoup
+from curl_cffi import requests as cf_requests
 from login import refresh_cookies
+
+DEFAULT_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 
 
 def calculate_margin(attended: int, total: int, target: float = 75.0) -> dict:
@@ -15,17 +21,28 @@ def calculate_margin(attended: int, total: int, target: float = 75.0) -> dict:
         return {"classes_needed": 0, "can_skip": 0}
     current_pct = (attended / total) * 100
     if current_pct < target:
-        return {"classes_needed": max(0, math.ceil((0.75 * total - attended) / 0.25)), "can_skip": 0}
-    return {"classes_needed": 0, "can_skip": max(0, math.floor((attended / 0.75) - total))}
+        return {
+            "classes_needed": max(0, math.ceil((0.75 * total - attended) / 0.25)),
+            "can_skip": 0,
+        }
+    return {
+        "classes_needed": 0,
+        "can_skip": max(0, math.floor((attended / 0.75) - total)),
+    }
 
 
-def get_session(username: str = None, password: str = None, force_login: bool = False) -> requests.Session:
+def get_session(
+    username: str = None, password: str = None, force_login: bool = False
+) -> cf_requests.Session:
     need_refresh = force_login or not os.path.exists("session_cookies.json")
 
     if not need_refresh and username:
-        with open("session_cookies.json", "r") as f:
-            saved = json.load(f)
-        if saved.get("user_id") != username:
+        try:
+            with open("session_cookies.json", "r") as f:
+                saved = json.load(f)
+            if saved.get("user_id") != username or not saved.get("cookies"):
+                need_refresh = True
+        except Exception:
             need_refresh = True
 
     if need_refresh:
@@ -34,14 +51,19 @@ def get_session(username: str = None, password: str = None, force_login: bool = 
     with open("session_cookies.json", "r") as f:
         data = json.load(f)
 
-    s = requests.Session()
+    s = cf_requests.Session(impersonate="chrome")
     s.headers.update({
-        "User-Agent": data["user_agent"],
+        "User-Agent": data.get("user_agent") or DEFAULT_UA,
         "X-Requested-With": "XMLHttpRequest",
         "Referer": "https://s.amizone.net/Home",
     })
-    for c in data["cookies"]:
-        s.cookies.set(c["name"], c["value"], domain=c["domain"], path=c["path"])
+    for c in data.get("cookies", []):
+        s.cookies.set(
+            c["name"],
+            c["value"],
+            domain=c.get("domain") or ".amizone.net",
+            path=c.get("path") or "/",
+        )
     return s
 
 
@@ -64,24 +86,24 @@ def parse_modal_html(html: str) -> list:
     return logs
 
 
-def fetch_all_attendance(
-    include_date_logs: bool = True,
-    username: str = None,
-    password: str = None,
-    force_login: bool = False
-) -> list:
-    start_time = time.perf_counter()
-    session = get_session(username, password, force_login)
+def _fetch_modal(session: cf_requests.Session, modal_path: str) -> list:
+    try:
+        modal_res = session.get("https://s.amizone.net" + modal_path, timeout=15)
+        if modal_res.status_code == 200:
+            return parse_modal_html(modal_res.text)
+    except Exception:
+        pass
+    return []
 
-    res = session.get("https://s.amizone.net/Academics/MyCourses")
+
+def _scrape_my_courses(session: cf_requests.Session, include_date_logs: bool):
+    res = session.get("https://s.amizone.net/Academics/MyCourses", timeout=20)
     if "UserName" in res.text or res.status_code != 200:
-        print("Session expired—refreshing cookies...")
-        refresh_cookies(username, password)
-        session = get_session(username, password, force_login=False)
-        res = session.get("https://s.amizone.net/Academics/MyCourses")
+        return None
 
     soup = BeautifulSoup(res.text, "html.parser")
     all_courses = []
+    modal_jobs = []
 
     for table in soup.select("table"):
         headers = [th.get_text(strip=True) for th in table.select("th")]
@@ -110,7 +132,7 @@ def fetch_all_attendance(
             percentage = float(match.group(3)) if match else 0.0
             margin = calculate_margin(attended, total)
 
-            date_logs = []
+            course_idx = len(all_courses)
             if include_date_logs and match:
                 btn = row.find_all("td")[-1].find(["a", "button"])
                 if btn:
@@ -118,8 +140,7 @@ def fetch_all_attendance(
                     onclick = btn.get("onclick", "")
                     url_match = re.search(r"(/Academics/[^'\"\s)]+)", href + " " + onclick)
                     if url_match:
-                        modal_res = session.get("https://s.amizone.net" + url_match.group(1))
-                        date_logs = parse_modal_html(modal_res.text)
+                        modal_jobs.append((course_idx, url_match.group(1)))
 
             all_courses.append({
                 "category": group_name,
@@ -132,8 +153,39 @@ def fetch_all_attendance(
                 "status": "Safe" if percentage >= 75.0 else "Shortage",
                 "classes_needed": margin["classes_needed"],
                 "can_skip": margin["can_skip"],
-                "date_logs": date_logs,
+                "date_logs": [],
             })
+
+    if modal_jobs:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            future_to_idx = {
+                pool.submit(_fetch_modal, session, path): idx
+                for idx, path in modal_jobs
+            }
+            for fut in as_completed(future_to_idx):
+                idx = future_to_idx[fut]
+                all_courses[idx]["date_logs"] = fut.result()
+
+    return all_courses
+
+
+def fetch_all_attendance(
+    include_date_logs: bool = True,
+    username: str = None,
+    password: str = None,
+    force_login: bool = False,
+) -> list:
+    start_time = time.perf_counter()
+    session = get_session(username, password, force_login)
+    all_courses = _scrape_my_courses(session, include_date_logs)
+
+    if all_courses is None:
+        print("Session expired—refreshing cookies...")
+        refresh_cookies(username, password)
+        session = get_session(username, password, force_login=False)
+        all_courses = _scrape_my_courses(session, include_date_logs)
+        if all_courses is None:
+            raise RuntimeError("Could not load MyCourses even after refreshing session.")
 
     with open("attendance_output.json", "w") as f:
         json.dump(all_courses, f, indent=2)

@@ -125,6 +125,7 @@ class AmizoneDashboard:
         self.filtered_courses = []
         self.selected_course = None  # None = Overview
         self.current_user = ""
+        self.current_password = None
         self.filter_mode = "ALL"     # ALL | SHORTAGE | SAFE
         self.dashboard_open = False
 
@@ -188,6 +189,7 @@ class AmizoneDashboard:
     # =========================================================================
     def show_login_screen(self):
         self.dashboard_open = False
+        self.current_password = None
         self.clear_window()
 
         wrapper = tk.Frame(self.root, bg=BG)
@@ -248,6 +250,7 @@ class AmizoneDashboard:
             return
 
         self.current_user = username
+        self.current_password = password
         self.login_btn.set("Signing In…", enabled=False)
         self.status_lbl.config(text="Fetching your courses. This takes a few seconds.")
         threading.Thread(target=self._worker_extract,
@@ -255,14 +258,17 @@ class AmizoneDashboard:
 
     def _worker_extract(self, username, password, is_refresh):
         try:
-            data = fetch_all_attendance(include_date_logs=True, username=username,
-                                        password=password, force_login=False)
+            data = fetch_all_attendance(
+                include_date_logs=True,
+                username=username,
+                password=password,
+                force_login=not is_refresh,
+            )
             self.root.after(0, self._on_extract_done, data, is_refresh)
         except Exception as e:
             self.root.after(0, self._on_extract_fail, str(e), is_refresh)
 
     def _on_extract_done(self, data, is_refresh):
-        # Ignore a refresh that finishes after the user has logged out
         if is_refresh and not self.dashboard_open:
             return
         if not data:
@@ -391,7 +397,6 @@ class AmizoneDashboard:
                 or query in c["course_name"].lower())
 
     def animate(self, canvas):
-        # Stops by itself once this canvas is destroyed (logout)
         if not canvas.winfo_exists():
             return
         self.phase += 0.12
@@ -459,7 +464,6 @@ class AmizoneDashboard:
 
     def on_tank_click(self, event):
         hit = next((c for x1, x2, c in self.hit_boxes if x1 <= event.x <= x2), None)
-        # Clicking the selected tank again, or empty space, returns to the overview
         self.selected_course = None if hit is self.selected_course else hit
         self.render_active_view()
 
@@ -468,11 +472,12 @@ class AmizoneDashboard:
             messagebox.showinfo("Login Required", "Log in first to sync live data.")
             return
         self.refresh_btn.set("Syncing…", enabled=False)
-        threading.Thread(target=self._worker_extract,
-                         args=(self.current_user or None, None, True),
-                         daemon=True).start()
+        threading.Thread(
+            target=self._worker_extract,
+            args=(self.current_user or None, self.current_password, True),
+            daemon=True,
+        ).start()
 
-    # The refresh handler calls these two
     def apply_subject_filter(self):
         self.draw_tanks()
 
