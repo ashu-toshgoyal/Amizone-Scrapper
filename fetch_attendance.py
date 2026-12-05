@@ -82,14 +82,18 @@ def _build_session(saved: Optional[Dict[str, Any]] = None) -> cffi_requests.Sess
 
 
 def _server_browser_login(username: str, password: str) -> Dict[str, Any]:
-    """Runs Chromium inside Render (via Xvfb) to pass Turnstile and log in any student."""
+    """Runs Chromium inside Render to pass Turnstile and log in any student."""
+    print(f"[fetch_attendance.py] -> _server_browser_login() start for user={username}", flush=True)
     with sync_playwright() as p:
         browser = p.chromium.launch(
-            headless=False,
+            headless=True,
             args=[
                 "--no-sandbox",
                 "--disable-setuid-sandbox",
                 "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--no-zygote",
+                "--single-process",
                 "--disable-blink-features=AutomationControlled",
             ],
         )
@@ -103,50 +107,88 @@ def _server_browser_login(username: str, password: str) -> Dict[str, Any]:
         page = context.new_page()
 
         try:
-            page.goto(f"{BASE_URL}/", wait_until="domcontentloaded", timeout=45000)
+            print(f"[fetch_attendance.py] Navigating to {BASE_URL}/ ...", flush=True)
+            page.goto(f"{BASE_URL}/", wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(1500)
+            print(f"[fetch_attendance.py] Loaded url={page.url} title={page.title()!r}", flush=True)
 
+            # Target ONLY visible username & password inputs (skip hidden anti-bot fields)
             user_loc = page.locator(
-                "input[name='UserName'], input[id*='UserName' i], input[type='text']"
+                "input[name='UserName']:visible, input[id*='UserName' i]:visible, input[type='text']:visible"
             ).first
             pass_loc = page.locator(
-                "input[name='Password'], input[id*='Password' i], input[type='password']"
+                "input[name='Password']:visible, input[id*='Password' i]:visible, input[type='password']:visible"
             ).first
 
-            user_loc.wait_for(state="visible", timeout=20000)
+            user_loc.wait_for(state="visible", timeout=15000)
+            user_loc.click()
             user_loc.fill(username)
-            pass_loc.fill(password)
 
-            # Wait up to 12 seconds for Cloudflare Turnstile token to populate if present
-            for _ in range(24):
-                token = page.evaluate(
+            pass_loc.click()
+            pass_loc.fill(password)
+            print("[fetch_attendance.py] Filled visible username & password", flush=True)
+
+            # Check for Cloudflare Turnstile widget and wait up to 15s for token
+            for step in range(30):
+                turnstile_state = page.evaluate(
                     """() => {
                         const el = document.querySelector("input[name='cf-turnstile-response']");
-                        return el ? el.value : null;
+                        const iframe = document.querySelector("iframe[src*='challenges.cloudflare.com']");
+                        return {
+                            hasInput: !!el,
+                            tokenLen: el && el.value ? el.value.length : 0,
+                            hasIframe: !!iframe
+                        };
                     }"""
                 )
-                if token is None or len(token) > 10:
+                if step == 0 or step % 6 == 0:
+                    print(f"[fetch_attendance.py] Turnstile check #{step}: {turnstile_state}", flush=True)
+
+                if not turnstile_state["hasInput"] and not turnstile_state["hasIframe"]:
                     break
+                if turnstile_state["tokenLen"] > 10:
+                    print("[fetch_attendance.py] Turnstile token solved!", flush=True)
+                    break
+
+                # If Turnstile checkbox iframe is visible after 3s, try clicking it once
+                if step == 6 and turnstile_state["hasIframe"]:
+                    try:
+                        box = page.locator("iframe[src*='challenges.cloudflare.com']").first.bounding_box()
+                        if box:
+                            page.mouse.click(box["x"] + 28, box["y"] + box["height"] / 2)
+                            print("[fetch_attendance.py] Clicked Turnstile checkbox area", flush=True)
+                    except Exception:
+                        pass
+
                 page.wait_for_timeout(500)
 
-            submit_loc = page.locator("button[type='submit'], input[type='submit']").first
+            submit_loc = page.locator("button[type='submit']:visible, input[type='submit']:visible").first
+            print("[fetch_attendance.py] Clicking submit button...", flush=True)
             submit_loc.click()
 
-            page.wait_for_url("**/Home**", timeout=40000)
+            # Wait up to 25s for /Home navigation
+            page.wait_for_url("**/Home**", timeout=25000)
             page.wait_for_timeout(1500)
+            print(f"[fetch_attendance.py] Login succeeded! url={page.url}", flush=True)
 
             cookies = context.cookies()
             ua = page.evaluate("navigator.userAgent")
             save_user_cookies(username, cookies, ua)
             return {"username": username, "cookies": cookies, "user_agent": ua}
+
         except Exception as exc:
-            body_text = ""
+            snippet = ""
             try:
-                body_text = page.inner_text("body").lower()
+                lines = [ln.strip() for ln in page.inner_text("body").splitlines() if ln.strip()]
+                snippet = " | ".join(lines[:8])
             except Exception:
                 pass
-            if "invalid" in body_text or "incorrect" in body_text:
+            print(f"[fetch_attendance.py] Login failed at url={page.url} | page_text={snippet!r} | err={exc!r}", flush=True)
+            if "invalid" in snippet.lower() or "incorrect" in snippet.lower():
                 raise ValueError("Invalid Student ID or Password.")
-            raise ValueError(f"Amizone login did not complete ({page.url}). Please retry in a few seconds.")
+            if "captcha" in snippet.lower() or "verify" in snippet.lower() or "turnstile" in snippet.lower():
+                raise ValueError(f"Portal verification blocked login on server ({snippet[:120]}).")
+            raise ValueError(f"Amizone login did not complete ({snippet[:140] or page.url}).")
         finally:
             try:
                 context.close()
@@ -213,6 +255,7 @@ def _fetch_date_logs(session: cffi_requests.Session, detail_url: str) -> List[Di
 
 
 def _scrape_courses(session: cffi_requests.Session, include_date_logs: bool) -> List[Dict[str, Any]]:
+    print(f"[fetch_attendance.py] -> _scrape_courses(include_date_logs={include_date_logs})", flush=True)
     endpoints = [
         f"{BASE_URL}/Academics/MyCourses",
         f"{BASE_URL}/Academics/MyCourses/Index",
@@ -221,6 +264,7 @@ def _scrape_courses(session: cffi_requests.Session, include_date_logs: bool) -> 
     html = ""
     for url in endpoints:
         r = session.get(url, headers={"X-Requested-With": "XMLHttpRequest"}, timeout=30, allow_redirects=True)
+        print(f"[fetch_attendance.py] GET {url} -> status={r.status_code} len={len(r.text)}", flush=True)
         if r.ok and ("course" in r.text.lower() or "attendance" in r.text.lower()):
             if "username" in r.text.lower() and "password" in r.text.lower() and "logout" not in r.text.lower():
                 raise ValueError("Session expired on Amizone.")
@@ -279,6 +323,7 @@ def _scrape_courses(session: cffi_requests.Session, include_date_logs: bool) -> 
             }
         )
 
+    print(f"[fetch_attendance.py] Parsed {len(courses)} courses", flush=True)
     return courses
 
 
@@ -287,15 +332,17 @@ def fetch_all_attendance(
     password: Optional[str] = None,
     include_date_logs: bool = True,
 ) -> List[Dict[str, Any]]:
+    print(f"[fetch_attendance.py] -> fetch_all_attendance(user={username}, has_pass={bool(password)})", flush=True)
     saved = load_user_cookies(username)
     if saved:
+        print(f"[fetch_attendance.py] Found saved cookies ({len(saved.get('cookies', []))}) for {username}", flush=True)
         try:
             session = _build_session(saved)
             courses = _scrape_courses(session, include_date_logs=include_date_logs)
             if courses:
                 return courses
-        except ValueError:
-            pass
+        except ValueError as e:
+            print(f"[fetch_attendance.py] Saved cookies expired/invalid: {e}", flush=True)
 
     if not password:
         raise ValueError("Please enter your password to sign in.")
